@@ -172,6 +172,68 @@ class Transfers(unittest.TestCase):
         self.assertEqual(self.phone.chunk(b, 7, 0, b"a")[0], 400)
         self.assertEqual(self.pc.call("GET", "/pc/qr?host=a/b")[0], 400)
 
+    def test_repeated_start_is_one_transfer(self):
+        body = json.dumps({"token": "t1", "files": [{"name": "a", "size": 3}]})
+        first, again = (self.phone.call("POST", "/api/start", body)[1]["id"] for _ in range(2))
+        other = self.phone.call("POST", "/api/start", body.replace("t1", "t2"))[1]["id"]
+        self.assertEqual(first, again)
+        self.assertNotEqual(first, other)
+
+    def test_code_survives_long_waits_and_restarts(self):
+        path = self.root / "key.json"
+        key, now = phonedrop.Settings(path).phone_key(), time.time()
+        with mock.patch.object(phonedrop.time, "time", return_value=now + 23 * 3600):
+            self.assertEqual(phonedrop.Settings(path).phone_key(), key)
+            self.assertEqual(self.phone.call("POST", "/api/start", '{"files":[{"name":"a","size":3}]}')[0], 200)
+        with mock.patch.object(phonedrop.time, "time", return_value=now + 25 * 3600):
+            self.assertNotEqual(phonedrop.Settings(path).phone_key(), key)
+        path.write_text("damaged")
+        self.assertRegex(phonedrop.Settings(path).phone_key(), r"^[\w-]{12}$")
+
+    def test_clicking_a_location_opens_it(self):
+        s = self.phone.send([("a.txt", b"abc")])
+        with mock.patch.object(phonedrop, "show_in_file_manager") as show:
+            self.assertEqual(self.phone.call("POST", "/pc/open")[0], 403)
+            self.assertEqual(self.pc.call("POST", "/pc/open")[0], 200)
+            self.assertEqual(self.pc.call("POST", f"/pc/open?b={s['id']}")[0], 200)
+            self.assertEqual([c.args[0] for c in show.call_args_list],
+                             [self.root.resolve(), self.root.resolve() / s["zipName"]])
+            (self.root / s["zipName"]).unlink()
+            self.assertEqual(self.pc.call("POST", f"/pc/open?b={s['id']}")[0], 410)
+
+    def test_changing_the_folder(self):
+        def post(url, **body):
+            return self.pc.call("POST", url, json.dumps(body))
+        self.app.settings = phonedrop.Settings(self.root / "settings.json")
+        running = self.phone.start([("early.txt", b"abc")])
+        status, listing = post("/pc/new-folder", path=str(self.root), name="Ho\u0142iday pics")
+        self.assertEqual((status, listing["folders"]), (200, []))
+        new = Path(listing["path"])
+        self.assertEqual(post("/pc/folder", path=str(new)), (200, {"folder": str(new), "remembered": True}))
+        self.assertIn("Ho\u0142iday pics", [f["name"] for f in post("/pc/folders", path=str(self.root))[1]["folders"]])
+
+        late = self.phone.send([("late.txt", b"abc")])
+        self.assertTrue((new / late["zipName"]).exists())
+        self.phone.chunk(running, 0, 0, b"abc")  # a transfer under way stays where it started
+        self.assertTrue((self.root / self.phone.wait(running)["zipName"]).exists())
+        with mock.patch.object(phonedrop, "show_in_file_manager") as show:
+            self.pc.call("POST", f"/pc/open?b={running}")
+        self.assertEqual(show.call_args.args[0].parent, self.root.resolve())
+
+        remembered = phonedrop.Settings(self.root / "settings.json")
+        self.assertEqual(remembered.folder(), new)
+        shutil.rmtree(new)
+        self.assertEqual(remembered.folder(), phonedrop.default_folder())
+
+        for path, body in [("/pc/folder", {"path": "relative"}), ("/pc/folder", {"path": ""}), ("/pc/folder", {"path": "a\0b"}),
+                           ("/pc/new-folder", {"path": str(self.root), "name": "../up"}),
+                           ("/pc/new-folder", {"path": str(self.root), "name": ".."})]:
+            self.assertEqual(post(path, **body)[0], 400, body)
+        self.assertEqual(post("/pc/folders", path=str(self.root / "missing"))[0], 404)
+        self.assertEqual(post("/pc/folder", path=str(self.root / "missing"))[0], 403)
+        for path in ("/pc/folders", "/pc/new-folder", "/pc/folder"):
+            self.assertEqual(self.phone.call("POST", path, "{}")[0], 403)
+
     def test_video_ranges(self):
         status, data = self.phone.call("GET", "/keepawake.mp4", headers={"Range": "bytes=0-1"})
         self.assertEqual((status, len(data)), (206, 2))

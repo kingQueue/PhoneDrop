@@ -153,10 +153,18 @@ $('send').onclick = async () => {
   $('percent').textContent = '0%'; $('amount').textContent = $('current').textContent = ''; $('trouble').hidden = true;
   show('sending');
   try {
-    const manifest = JSON.stringify({ files: picked.map(f => ({ name: f.name, size: f.size, modified: f.lastModified })) });
-    // Not retried: a lost reply would otherwise create the same transfer twice.
-    try { batch = await call('POST', '/api/start', manifest); }
-    catch (e) { throw e instanceof Fatal ? e : new Fatal('The computer cannot be reached. Check that both are on the same Wi-Fi.'); }
+    const token = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+    const manifest = JSON.stringify({ token, files: picked.map(f => ({ name: f.name, size: f.size, modified: f.lastModified })) });
+    // The connection may have closed while files were being chosen, so try again. The token
+    // makes the computer treat repeats as one transfer.
+    for (let tries = 1; ; tries++) {
+      try { batch = await call('POST', '/api/start', manifest); break; }
+      catch (e) {
+        if (e instanceof Fatal) throw e;
+        if (tries === 5) throw new Fatal('The computer cannot be reached. Check that PhoneDrop is open there and that both are on the same Wi-Fi. Your files are still chosen.');
+        await wait(1000);
+      }
+    }
     await sendAll();
     await finish();
   } catch (e) {

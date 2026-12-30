@@ -20,6 +20,8 @@
   ol { padding-left:22px; margin:0 0 20px; } li { margin:6px 0; }
   button { font:inherit; font-weight:600; min-height:42px; padding:8px 16px; border-radius:10px; border:0; background:var(--ink); color:#fff; cursor:pointer; }
   button.quiet { background:none; border:1px solid var(--line); color:var(--ink); }
+  button.path { display:inline; min-height:0; padding:2px 0; border-radius:4px; background:none; color:var(--fill); font-weight:inherit; text-align:left; text-decoration:underline; text-underline-offset:3px; overflow-wrap:anywhere; }
+  button.path:hover { color:var(--ink); }
   select, input { font:inherit; width:100%; min-height:42px; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
   :focus-visible { outline:3px solid var(--fill); outline-offset:2px; }
   details { margin-top:16px; } summary { cursor:pointer; font-weight:600; } details > * + * { margin-top:10px; }
@@ -31,6 +33,17 @@
   .bar { height:10px; border-radius:5px; background:var(--line); overflow:hidden; margin:10px 0; }
   .bar i { display:block; height:100%; background:var(--fill); transform-origin:left; transition:transform .6s linear; }
   .item p:last-child { margin-bottom:0; }
+  dialog { width:min(600px,calc(100vw - 32px)); max-height:calc(100vh - 48px); border:0; border-radius:16px; padding:22px; background:var(--card); color:var(--ink); }
+  dialog[open] { display:flex; flex-direction:column; gap:12px; }
+  dialog::backdrop { background:rgb(16 35 28 / .55); }
+  dialog h2, dialog p { margin:0; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; } .chips button { min-height:34px; padding:4px 12px; }
+  .line { display:flex; gap:8px; } .line input { flex:1; min-width:0; }
+  #folders { flex:1; min-height:120px; height:260px; overflow:auto; border:1px solid var(--line); border-radius:10px; padding:4px; }
+  #folders button { display:block; width:100%; min-height:38px; padding:6px 10px; background:none; color:var(--ink); text-align:left; font-weight:500; border-radius:7px; overflow-wrap:anywhere; }
+  #folders button:hover { background:var(--page); }
+  #folders p { padding:8px 10px; }
+  .actions { display:flex; justify-content:flex-end; gap:8px; }
   .notice { background:#ffe3b3; color:#3a2300; border-radius:12px; padding:12px 14px; margin-bottom:14px; }
   @media (max-width:760px) { main { grid-template-columns:minmax(0,1fr); padding-top:24px; } }
   @media (prefers-reduced-motion:reduce) { .bar i { transition:none; } }
@@ -61,13 +74,29 @@
       <li>Add photos, videos, music or any other file, then tap Send.</li>
       <li>Leave the phone on the desk with the page open. The files are zipped here when it finishes.</li>
     </ol>
-    <p class="soft where">Saved in <span id="folder"></span></p>
-    <button id="open">Open folder</button>
+    <p class="soft where">Saved in <button class="path" id="folder" title="Open this folder"></button></p>
+    <p id="folderNote" class="soft" role="status" hidden></p>
+    <button id="open">Open folder</button> <button id="change" class="quiet">Change folder</button>
     <h2 style="margin-top:32px">Transfers</h2>
     <p id="none" class="soft">Nothing yet. Transfers appear here as soon as you tap Send on the phone.</p>
     <div id="list"></div>
   </section>
 </main>
+<dialog id="picker" aria-labelledby="pickerTitle">
+  <h2 id="pickerTitle">Where should files be saved?</h2>
+  <div id="places" class="chips"></div>
+  <form id="goForm" class="line">
+    <input id="where" aria-label="Folder location" spellcheck="false" autocomplete="off">
+    <button class="quiet">Go</button>
+  </form>
+  <p id="pickerError" class="notice" role="alert" hidden></p>
+  <div id="folders" aria-label="Folders inside this one"></div>
+  <form id="newForm" class="line">
+    <input id="newName" aria-label="Name for a new folder" placeholder="New folder name" autocomplete="off">
+    <button class="quiet">Create</button>
+  </form>
+  <div class="actions"><button id="cancel" class="quiet">Cancel</button><button id="use">Save files here</button></div>
+</dialog>
 <script>
 const $ = id => document.getElementById(id);
 // Kept for reloads, and taken out of the address bar.
@@ -77,8 +106,8 @@ const size = n => { const u = ['B','KB','MB','GB','TB']; let i = 0; while (n >= 
 const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
 let host = '', known = '', ready = false;
 
-async function api(path, method = 'GET') {
-  const r = await fetch(path, { method, headers: { 'X-Key': key } });
+async function api(path, method = 'GET', data) {
+  const r = await fetch(path, { method, headers: { 'X-Key': key }, body: data && JSON.stringify(data) });
   const body = await r.json();
   if (!r.ok) throw Object.assign(new Error(body.error), { answered: true });
   return body;
@@ -90,9 +119,18 @@ async function drawCode(h) {
 }
 function el(tag, text, cls) { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; }
 
+const openPath = (which = '') => api('/pc/open' + which, 'POST').catch(e => alert(e.message));
+
 function card(b) {
   const box = el('div', '', 'item'), row = el('div', '', 'row');
-  row.append(el('strong', b.zipName || b.name));
+  const title = el('strong');
+  if (b.state === 'done' && b.done) {
+    const show = el('button', b.zipName || b.name, 'path');
+    show.title = 'Show in folder';
+    show.onclick = () => openPath('?b=' + encodeURIComponent(b.id));
+    title.append(show);
+  } else title.textContent = b.name;
+  row.append(title);
   box.append(row);
   const missing = b.skipped ? ` ${plural(b.skipped, 'file')} did not arrive.` : '';
   if (b.state === 'done') {
@@ -150,8 +188,41 @@ async function tick() {
   }
   setTimeout(tick, 1000);
 }
+
+/* Folder picker. The computer lists the folders, because a browser never tells a page real locations. */
+let here = '';
+function pickerError(e) { $('pickerError').textContent = e ? e.message : ''; $('pickerError').hidden = !e; }
+function drawFolder(f) {
+  here = f.path; $('where').value = f.path; pickerError();
+  const go = (text, path, cls) => { const b = el('button', text, cls); b.type = 'button'; b.onclick = () => browse(path); return b; };
+  $('places').replaceChildren(...f.places.map(p => go(p.name, p.path, 'quiet')));
+  const rows = f.folders.map(x => go(x.name, x.path));
+  if (f.parent) rows.unshift(go('\u2191 Up one level', f.parent));
+  if (!f.folders.length) rows.push(el('p', 'No folders inside this one.', 'soft'));
+  $('folders').replaceChildren(...rows);
+  $('folders').scrollTop = 0;
+}
+async function browse(path) { try { drawFolder(await api('/pc/folders', 'POST', { path })); return true; } catch (e) { pickerError(e); return false; } }
+$('change').onclick = async () => { $('newName').value = ''; $('picker').showModal(); if (!await browse('')) { here = ''; } };
+$('goForm').onsubmit = e => { e.preventDefault(); browse($('where').value); };
+$('newForm').onsubmit = async e => {
+  e.preventDefault();
+  try { drawFolder(await api('/pc/new-folder', 'POST', { path: here, name: $('newName').value })); $('newName').value = ''; } catch (err) { pickerError(err); }
+};
+$('cancel').onclick = () => $('picker').close();
+$('use').onclick = async () => {
+  // A location that was typed but not opened yet counts too.
+  if ($('where').value !== here && !await browse($('where').value)) return;
+  try {
+    const r = await api('/pc/folder', 'POST', { path: here });
+    $('folder').textContent = r.folder;
+    $('folderNote').textContent = 'New transfers will be saved here' + (r.remembered ? ', also next time.' : ' until PhoneDrop closes.');
+    $('folderNote').hidden = false;
+    $('picker').close();
+  } catch (e) { pickerError(e); }
+};
 $('address').onchange = e => drawCode(e.target.value);
-$('open').onclick = () => api('/pc/open', 'POST').catch(e => alert(e.message));
+$('open').onclick = $('folder').onclick = () => openPath();
 tick();
 </script>
 </body>

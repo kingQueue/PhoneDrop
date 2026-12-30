@@ -44,13 +44,20 @@ Needs Python 3.8 or newer and nothing else. On Windows, double-click
 
 - Keep the PhoneDrop page open on the phone. It keeps the screen on, but pressing the power button
   or switching apps pauses the transfer. It carries on where it stopped when you return to the page.
+- To save somewhere else, choose Change folder on the computer's page. PhoneDrop remembers it.
+- On the computer's page, click the folder location to open it, or a finished zip's name to find
+  that file. A Chromebook opens the folder without selecting the file.
 - The zip is read back and checked before the unzipped files are deleted. If anything is wrong, or
   the disk is too full, the files are left unzipped. Making a zip briefly needs about twice the space.
 - Photos, videos and music are already compressed, so zipping them saves almost nothing. Documents
   and other files usually shrink.
-- The QR code changes every time PhoneDrop starts. Traffic is not encrypted beyond your Wi-Fi's own
+- Take as long as you like to choose files: the QR code works for as long as PhoneDrop is open.
+  Closing and reopening it within 24 hours keeps the same code.
+- Anyone who has the code and is on your Wi-Fi can send you files while PhoneDrop is open. To force
+  a new code, delete `.phonedrop.json` from your home folder and restart. This also forgets the
+  chosen folder. Traffic is not encrypted beyond your Wi-Fi's own
   encryption, so don't use it on public Wi-Fi.
-- Options: `--folder PATH`, `--port NUMBER`, `--no-browser`.
+- Options: `--folder PATH` (for one run), `--port NUMBER`, `--no-browser`.
 
 Run the tests with `python test_phonedrop.py`. Pushing a tag such as `v1.0.1` builds all the apps and
 publishes a release.

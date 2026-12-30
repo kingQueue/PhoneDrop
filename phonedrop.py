@@ -12,6 +12,7 @@ import socket
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -25,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 MAX_CHUNK = 8 * 1024 * 1024
 MAX_JSON = 8 * 1024 * 1024
 MAX_FILES = 20000
+CODE_HOURS = 24  # a restart within this time keeps the same QR code
 SPARE = 200 * 1024 * 1024  # disk space that is always left free
 COPY = 1024 * 1024
 
@@ -188,11 +190,17 @@ def keep_computer_awake():
         pass  # a convenience only
 
 
-def open_folder(path):
+def show_in_file_manager(path):
+    """Open a folder, or open the folder a file is in with the file selected."""
     if sys.platform == "win32":
-        os.startfile(path)
+        if path.is_dir():
+            os.startfile(path)
+        else:  # Explorer needs exactly this quoting; file names cannot contain quotes
+            subprocess.Popen(f'explorer /select,"{path}"')
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)] if path.is_dir() else ["open", "-R", str(path)])
     else:
-        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+        subprocess.Popen(["xdg-open", str(path if path.is_dir() else path.parent)])
 
 
 # ---------------------------------------------------------------- transfers
@@ -415,18 +423,109 @@ class Batch:
                     "quiet": self.state == "receiving" and time.time() - self.last_seen > 15}
 
 
+class Settings:
+    """What is remembered between runs: the QR code's key and the chosen folder."""
+
+    def __init__(self, path):
+        self.path = path
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            self.data = {}
+
+    def save(self, **changes):
+        self.data.update(changes)
+        try:
+            self.path.touch(mode=0o600)
+            self.path.write_text(json.dumps(self.data), encoding="utf-8")
+            return True
+        except OSError:
+            return False  # still used until PhoneDrop closes
+
+    def phone_key(self):
+        """Never expires while PhoneDrop runs, and is reused after a restart."""
+        key, made = self.data.get("key"), self.data.get("made")
+        if (isinstance(key, str) and re.fullmatch(r"[\w-]{12}", key) and isinstance(made, (int, float))
+                and 0 <= time.time() - made < CODE_HOURS * 3600):
+            return key
+        key = secrets.token_urlsafe(9)
+        self.save(key=key, made=time.time())
+        return key
+
+    def folder(self):
+        """The chosen folder, or the usual one when that is gone, such as an unplugged drive."""
+        saved = self.data.get("folder")
+        try:
+            if isinstance(saved, str) and Path(saved).is_dir():
+                return Path(saved)
+        except (OSError, ValueError):
+            pass
+        return default_folder()
+
+
+def full_path(text):
+    text = str(text or "").strip().strip('"')
+    try:
+        path = Path(text).expanduser()
+        if text and path.is_absolute():
+            return Path(os.path.normpath(path))
+    except (RuntimeError, ValueError):
+        pass
+    raise Refused(400, "Type the full location, for example " +
+                  ("C:\\Users\\you\\Pictures" if os.name == "nt" else "/home/you/Pictures"))
+
+
+def places():
+    """Shortcuts offered in the folder picker."""
+    home = Path.home()
+    found = [(n, home / n) for n in ("Downloads", "Desktop", "Documents", "Pictures", "Videos", "Movies", "Music")]
+    found.insert(0, ("Home", home))
+    if sys.platform == "win32":
+        import ctypes
+        drives = ctypes.windll.kernel32.GetLogicalDrives()
+        found += [(f"{chr(65 + i)}: drive", Path(f"{chr(65 + i)}:\\")) for i in range(26) if drives >> i & 1]
+    else:
+        found += [("Drives", Path("/Volumes")), ("Chromebook files", Path("/mnt/chromeos/MyFiles"))]
+    # Drives are not probed: an empty card reader or a sleeping disk can take seconds to answer.
+    return [{"name": n, "path": str(p)} for n, p in found if n.endswith(" drive") or p.is_dir()]
+
+
+def list_folders(path):
+    def visible(entry):
+        if entry.name.startswith((".", "$")):
+            return False
+        try:
+            return entry.is_dir() and not getattr(entry.stat(), "st_file_attributes", 0) & 2  # 2: hidden
+        except OSError:
+            return False
+    try:
+        with os.scandir(path) as entries:
+            names = sorted((e.name for e in entries if visible(e)), key=str.lower)
+    except FileNotFoundError:
+        raise Refused(404, "That folder does not exist.")
+    except NotADirectoryError:
+        raise Refused(400, "That is a file, not a folder.")
+    except (OSError, ValueError):
+        raise Refused(403, "That folder cannot be opened.")
+    return {"path": str(path), "parent": "" if path.parent == path else str(path.parent),
+            "folders": [{"name": n, "path": str(path / n)} for n in names], "places": places()}
+
+
 class App:
-    def __init__(self, folder):
+    def __init__(self, folder, phone_key=None, settings=None):
+        self.settings = settings
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.phone_key = secrets.token_urlsafe(9)
+        self.phone_key = phone_key or secrets.token_urlsafe(9)
         self.pc_key = secrets.token_urlsafe(18)
         self.batches = {}
+        self.started = {}  # the phone's own id for a transfer, so a repeated request is harmless
         self.lock = threading.Lock()
         self.port = 0
 
     def start(self, body, agent):
-        files = body.get("files") if isinstance(body, dict) else None
+        files = body.get("files")
         if not isinstance(files, list) or not 0 < len(files) <= MAX_FILES:
             raise Refused(400, "Choose at least one file.")
         clean = []
@@ -439,16 +538,36 @@ class App:
                               "modified": float(f.get("modified") or 0) / 1000})
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             raise Refused(400, "The file list was not understood.")
+        token = str(body.get("token") or "")[:64]
         with self.lock:
+            if token in self.started:
+                return self.started[token]
             pending = sum(b.size - b.status()["received"]
                           for b in self.batches.values() if b.state == "receiving")
-            free = shutil.disk_usage(self.folder).free - SPARE - pending
+            try:
+                self.folder.mkdir(parents=True, exist_ok=True)
+                free = shutil.disk_usage(self.folder).free - SPARE - pending
+            except OSError:
+                raise Refused(507, "The folder chosen on the computer is not available. Choose another one there.")
             if sum(f["size"] for f in clean) > free:
                 raise Refused(507, "The computer does not have enough free space for these files.")
             device = next((d for d in ("iPhone", "iPad", "Android") if d in agent), "Phone")
             batch = Batch(self.folder, device, clean)
             self.batches[batch.id] = batch
+            if token:
+                self.started[token] = batch
         return batch
+
+    def choose_folder(self, path):
+        """Use another folder for transfers that start from now on."""
+        try:
+            with tempfile.TemporaryFile(dir=path):
+                pass
+        except OSError:
+            raise Refused(403, "PhoneDrop cannot save files in that folder. Choose another one.")
+        with self.lock:
+            self.folder = path
+        return self.settings.save(folder=str(path)) if self.settings else False
 
     def batch(self, batch_id):
         try:
@@ -499,7 +618,7 @@ class Handler(BaseHTTPRequestHandler):
         key = self.headers.get("X-Key", "")
         if path.startswith("/api/"):
             if not secrets.compare_digest(key.encode(), app.phone_key.encode()):
-                raise Refused(403, "This code has expired. Scan the QR code on the computer again.")
+                raise Refused(403, "The computer is showing a new code. Scan it again to continue.")
             if (method, path) == ("POST", "/api/start"):
                 batch = app.start(self._read_json(), self.headers.get("User-Agent", ""))
                 return self._json(batch.status())
@@ -527,8 +646,37 @@ class Handler(BaseHTTPRequestHandler):
                 link = f"http://{host}:{app.port}/?k={app.phone_key}"
                 return self._json({"url": link, "svg": qr_svg(link)})
             if (method, path) == ("POST", "/pc/open"):
-                open_folder(app.folder)
+                path = app.folder.resolve()
+                if "b" in self.query:
+                    batch = app.batch(self.query["b"])
+                    path = batch.root.resolve() / (batch.zip_name or batch.name)
+                if not path.exists():
+                    raise Refused(410, "It is no longer there. It may have been moved, renamed or deleted.")
+                try:
+                    show_in_file_manager(path)
+                except OSError as e:
+                    raise Refused(500, f"The file manager could not be opened: {e}")
                 return self._json({})
+            if (method, path) == ("POST", "/pc/folders"):
+                asked = self._read_json().get("path")
+                return self._json(list_folders(full_path(asked) if asked else app.folder.resolve()))
+            if (method, path) == ("POST", "/pc/new-folder"):
+                body = self._read_json()
+                name = str(body.get("name") or "").strip()
+                if not name or safe_name(name, set()) != name:
+                    raise Refused(400, "That name cannot be used for a folder.")
+                new = full_path(body.get("path")) / name
+                try:
+                    new.mkdir()
+                except FileExistsError:
+                    raise Refused(409, "There is already something with that name here.")
+                except OSError:
+                    raise Refused(403, "A folder cannot be made here.")
+                return self._json(list_folders(new))
+            if (method, path) == ("POST", "/pc/folder"):
+                chosen = full_path(self._read_json().get("path"))
+                remembered = app.choose_folder(chosen)
+                return self._json({"folder": str(chosen), "remembered": remembered})
             if (method, path) == ("POST", "/pc/finish"):
                 app.batch(self.query.get("b", "")).finish_early()
                 return self._json({})
@@ -555,9 +703,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _read_json(self):
         try:
-            return json.loads(self._body(MAX_JSON))
+            body = json.loads(self._body(MAX_JSON))
         except ValueError:
+            body = None
+        if not isinstance(body, dict):
             raise Refused(400, "Bad request")
+        return body
 
     def _json(self, body, status=200):
         self._send(status, "application/json", json.dumps(body).encode())
@@ -607,8 +758,8 @@ class Server(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
-def make_server(folder, port, tries=10):
-    app = App(folder)
+def make_server(folder, port, tries=10, phone_key=None, settings=None):
+    app = App(folder, phone_key, settings)
     handler = type("BoundHandler", (Handler,), {"app": app})
     for candidate in range(port, port + tries):
         try:
@@ -632,7 +783,7 @@ def prepare_packaged_app():
 
 def main():
     p = argparse.ArgumentParser(description="Send files from a phone to this computer with a QR code.")
-    p.add_argument("--folder", default=default_folder(), help="where to save (default: %(default)s)")
+    p.add_argument("--folder", help="where to save this time (default: the folder chosen on the page)")
     p.add_argument("--port", type=int, default=8899)
     p.add_argument("--no-browser", action="store_true", help="do not open the page automatically")
     args = p.parse_args()
@@ -641,8 +792,9 @@ def main():
         prepare_packaged_app()
     if sys.stdout and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
+    settings = Settings(Path.home() / ".phonedrop.json")
     try:
-        server, app = make_server(args.folder, args.port)
+        server, app = make_server(args.folder or settings.folder(), args.port, phone_key=settings.phone_key(), settings=settings)
     except OSError as e:
         print(f"\n  PhoneDrop could not start: {e}")
         if sys.stdin and sys.stdin.isatty():
