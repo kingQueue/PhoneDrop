@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhoneDrop</title>
+<style>
+  :root { --ink:#10231c; --fill:#1f6f50; --lime:#c9f26b; --page:#e9eee6; --card:#fbfcf9; --soft:#51675b; --line:#cbd6cb; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--page); color:var(--ink); font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:1000px; margin:0 auto; padding:40px 24px 60px; display:grid; grid-template-columns:minmax(260px,360px) minmax(0,1fr); gap:24px 48px; }
+  h1 { font-size:36px; line-height:1.1; letter-spacing:-.02em; margin:0 0 12px; text-wrap:balance; }
+  h2 { font-size:19px; margin:0 0 10px; }
+  p { margin:0 0 10px; }
+  .soft { color:var(--soft); }
+  #qr { background:#fff; border-radius:16px; padding:8px; aspect-ratio:1; }
+  #qr svg { display:block; width:100%; height:100%; }
+  #link { font:13px/1.4 ui-monospace,Consolas,Menlo,monospace; overflow-wrap:anywhere; margin-top:12px; user-select:all; }
+  ol { padding-left:22px; margin:0 0 20px; } li { margin:6px 0; }
+  button { font:inherit; font-weight:600; min-height:42px; padding:8px 16px; border-radius:10px; border:0; background:var(--ink); color:#fff; cursor:pointer; }
+  button.quiet { background:none; border:1px solid var(--line); color:var(--ink); }
+  select, input { font:inherit; width:100%; min-height:42px; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
+  :focus-visible { outline:3px solid var(--fill); outline-offset:2px; }
+  details { margin-top:16px; } summary { cursor:pointer; font-weight:600; } details > * + * { margin-top:10px; }
+  label { display:block; font-weight:600; margin:10px 0 4px; }
+  .where { overflow-wrap:anywhere; }
+  .item { background:var(--card); border-radius:14px; padding:16px 18px; margin-top:12px; }
+  .row { display:flex; justify-content:space-between; gap:16px; align-items:baseline; } .row strong { overflow-wrap:anywhere; }
+  .num { font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .bar { height:10px; border-radius:5px; background:var(--line); overflow:hidden; margin:10px 0; }
+  .bar i { display:block; height:100%; background:var(--fill); transform-origin:left; transition:transform .6s linear; }
+  .item p:last-child { margin-bottom:0; }
+  .notice { background:#ffe3b3; color:#3a2300; border-radius:12px; padding:12px 14px; margin-bottom:14px; }
+  @media (max-width:760px) { main { grid-template-columns:minmax(0,1fr); padding-top:24px; } }
+  @media (prefers-reduced-motion:reduce) { .bar i { transition:none; } }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <div id="chromebook" class="notice" hidden>
+      <strong>One step on a Chromebook.</strong> Type this Chromebook's Wi-Fi address below. Find it in Settings, Network, your Wi-Fi name, "IP address".
+      <label for="host">Wi-Fi address</label>
+      <input id="host" inputmode="decimal" placeholder="192.168.1.23" autocomplete="off">
+    </div>
+    <div id="qr"></div>
+    <div id="link" class="soft"></div>
+    <details id="help">
+      <summary>Phone can't open the page?</summary>
+      <p>The phone must be on the same Wi-Fi as this computer. Guest networks and VPNs often block it.</p>
+      <p>If the computer asked whether Python may use the network, the answer has to be Allow.</p>
+      <div id="chooser" hidden><label for="address">Or try another address of this computer</label><select id="address"></select></div>
+    </details>
+  </section>
+  <section>
+    <p id="offline" class="notice" role="alert" hidden>PhoneDrop has stopped. Start it again to receive files.</p>
+    <h1>Scan, choose, set your phone down</h1>
+    <ol>
+      <li>Point your phone's camera at the code and open the link.</li>
+      <li>Add photos, videos, music or any other file, then tap Send.</li>
+      <li>Leave the phone on the desk with the page open. The files are zipped here when it finishes.</li>
+    </ol>
+    <p class="soft where">Saved in <span id="folder"></span></p>
+    <button id="open">Open folder</button>
+    <h2 style="margin-top:32px">Transfers</h2>
+    <p id="none" class="soft">Nothing yet. Transfers appear here as soon as you tap Send on the phone.</p>
+    <div id="list"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+// Kept for reloads, and taken out of the address bar.
+if (location.hash.length > 1) { sessionStorage.setItem('pcKey', location.hash.slice(1)); history.replaceState(null, '', '/pc'); }
+const key = sessionStorage.getItem('pcKey') || '';
+const size = n => { const u = ['B','KB','MB','GB','TB']; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i]; };
+const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+let host = '', known = '', ready = false;
+
+async function api(path, method = 'GET') {
+  const r = await fetch(path, { method, headers: { 'X-Key': key } });
+  const body = await r.json();
+  if (!r.ok) throw Object.assign(new Error(body.error), { answered: true });
+  return body;
+}
+async function drawCode(h) {
+  host = h;
+  try { const q = await api('/pc/qr?host=' + encodeURIComponent(h)); if (h === host) { $('qr').innerHTML = q.svg; $('link').textContent = q.url; } }
+  catch (e) { if (h === host) { $('qr').textContent = ''; $('link').textContent = e.message; } }
+}
+function el(tag, text, cls) { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; }
+
+function card(b) {
+  const box = el('div', '', 'item'), row = el('div', '', 'row');
+  row.append(el('strong', b.zipName || b.name));
+  box.append(row);
+  const missing = b.skipped ? ` ${plural(b.skipped, 'file')} did not arrive.` : '';
+  if (b.state === 'done') {
+    row.append(el('span', b.zipName ? size(b.zipSize) : '', 'num'));
+    if (b.zipName) {
+      const saved = b.size - b.zipSize;
+      box.append(el('p', `${plural(b.done, 'file')} zipped` + (saved > b.size * .01 ? `, ${size(saved)} smaller than the originals.` : '. These file types are already compressed, so the size is about the same.') + missing, 'soft'));
+    } else if (missing) box.append(el('p', missing.trim(), 'soft'));
+    if (b.message) box.append(el('p', b.message));
+    return box;
+  }
+  const zipping = b.state === 'zipping', x = zipping ? b.zipped : (b.size ? b.received / b.size : 1);
+  row.append(el('span', Math.floor(x * 100) + '%', 'num'));
+  const bar = el('div', '', 'bar'), fill = el('i'); fill.style.transform = `scaleX(${x})`; bar.append(fill); box.append(bar);
+  box.append(el('p', zipping ? 'Making and checking the zip. You can take your phone.' : `${b.done} of ${plural(b.files, 'file')}, ${size(b.received)} of ${size(b.size)}`, 'soft'));
+  if (b.quiet) {
+    box.append(el('p', 'The phone has gone quiet. Wake it and open the PhoneDrop page to carry on, or stop here.'));
+    const stop = el('button', 'Zip what has fully arrived', 'quiet');
+    stop.onclick = () => { if (confirm('Stop waiting for the rest? Files that have only partly arrived are discarded.')) api('/pc/finish?b=' + encodeURIComponent(b.id), 'POST').catch(e => alert(e.message)); };
+    box.append(stop);
+  }
+  return box;
+}
+
+let last = '';
+async function tick() {
+  try {
+    const s = await api('/pc/state');
+    $('offline').hidden = true;
+    $('folder').textContent = s.folder;
+    if (!ready) {
+      ready = true;
+      if (s.chromebook) {
+        $('chromebook').hidden = false;
+        $('host').value = localStorage.getItem('host') || '';
+        $('host').oninput = () => { const h = $('host').value.trim(); localStorage.setItem('host', h); if (h) drawCode(h); };
+        if ($('host').value) drawCode($('host').value);
+        else $('link').textContent = 'The QR code appears here once the address is filled in.';
+      }
+    }
+    if (!s.chromebook && s.addresses.join() !== known) {  // also follows a change of Wi-Fi
+      known = s.addresses.join();
+      $('chooser').hidden = s.addresses.length < 2;
+      $('address').replaceChildren(...s.addresses.map(a => new Option(a, a)));
+      if (s.addresses.length) drawCode(s.addresses[0]);
+      else { $('qr').textContent = ''; $('link').textContent = 'This computer is not connected to a network. Connect to Wi-Fi first.'; }
+    }
+    const now = JSON.stringify(s.batches);
+    if (now !== last) { last = now; $('none').hidden = s.batches.length > 0; $('list').replaceChildren(...s.batches.map(card)); }
+    const live = s.batches.find(b => b.state !== 'done');
+    document.title = live ? (live.state === 'zipping' ? 'Zipping' : Math.floor(live.received / (live.size || 1) * 100) + '%') + ' | PhoneDrop' : 'PhoneDrop';
+  } catch (e) {
+    $('offline').textContent = e.answered ? e.message : 'PhoneDrop has stopped. Start it again to receive files.';
+    $('offline').hidden = false;
+  }
+  setTimeout(tick, 1000);
+}
+$('address').onchange = e => drawCode(e.target.value);
+$('open').onclick = () => api('/pc/open', 'POST').catch(e => alert(e.message));
+tick();
+</script>
+</body>
+</html>

@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10231c">
+<title>PhoneDrop</title>
+<style>
+  :root { --ink:#10231c; --fill:#1f6f50; --lime:#c9f26b; --text:#eef5ea; --soft:#a9c4b4; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html, body { height:100%; margin:0; }
+  body { background:var(--ink); color:var(--text); font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; overflow-x:hidden; }
+  /* The silent video sits behind the page: while it plays, the phone does not lock. */
+  #awake { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; z-index:0; pointer-events:none; }
+  #level { position:fixed; inset:0; z-index:1; background:var(--fill); transform:scaleY(0); transform-origin:bottom; transition:transform .5s linear, background-color .4s; }
+  main { position:relative; z-index:2; min-height:100%; max-width:520px; margin:0 auto; display:flex; flex-direction:column; gap:14px;
+         padding:max(28px,env(safe-area-inset-top)) 22px max(24px,env(safe-area-inset-bottom)); }
+  h1 { font-size:34px; line-height:1.1; letter-spacing:-.02em; margin:0; text-wrap:balance; }
+  p { margin:0; }
+  .soft { color:var(--soft); }
+  .push { margin-top:auto; }
+  button, .pick { display:block; width:100%; min-height:58px; padding:16px 18px; border:0; border-radius:14px; font:inherit; font-weight:650; text-align:center; cursor:pointer; }
+  .pick { background:#1b382d; color:var(--text); position:relative; }
+  .pick input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+  .pick:focus-within, button:focus-visible { outline:3px solid var(--lime); outline-offset:3px; }
+  .go { background:var(--lime); color:var(--ink); }
+  .plain { background:none; color:var(--soft); min-height:44px; padding:8px; }
+  #percent { font-size:min(38vw,190px); line-height:.95; font-weight:750; letter-spacing:-.05em; font-variant-numeric:tabular-nums; }
+  #current { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #sending .soft { color:#d3e6da; }
+  #trouble { background:#ffd9a0; color:#3a2300; border-radius:12px; padding:12px 14px; }
+  .done { color:var(--ink); }
+  .done .soft { color:#2f4a27; }
+  .done button { background:var(--ink); color:var(--text); }
+  section { display:flex; flex-direction:column; gap:14px; flex:1; }
+  @media (prefers-reduced-motion:reduce) { #level { transition:none; } }
+</style>
+</head>
+<body>
+<video id="awake" playsinline loop preload="auto" src="/keepawake.mp4" aria-hidden="true" tabindex="-1"></video>
+<div id="level"></div>
+<main id="main">
+  <section id="choose">
+    <h1>Send files to your computer</h1>
+    <p class="soft" id="chosen" aria-live="polite">Choose as many as you like. You can add from both lists.</p>
+    <p id="chooseError" role="alert" hidden></p>
+    <div class="push"></div>
+    <label class="pick">Add photos and videos<input type="file" id="media" accept="image/*,video/*" multiple></label>
+    <label class="pick">Add music or any other file<input type="file" id="any" multiple></label>
+    <button class="go" id="send" hidden></button>
+    <button class="plain" id="clear" hidden>Clear the list</button>
+  </section>
+
+  <section id="sending" hidden>
+    <h1 id="headline">Set your phone down</h1>
+    <p class="soft" id="advice">Leave this page open. The screen stays on by itself.</p>
+    <p id="trouble" role="status" hidden></p>
+    <div class="push"></div>
+    <div id="percent">0%</div>
+    <p id="amount"></p>
+    <p class="soft" id="current"></p>
+  </section>
+
+  <section id="finished" hidden>
+    <h1 id="doneTitle">All done</h1>
+    <p id="doneText"></p>
+    <p class="soft" id="doneNote"></p>
+    <div class="push"></div>
+    <button id="again">Send more</button>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const key = new URLSearchParams(location.search).get('k') || '';
+const CHUNK = 4 * 1024 * 1024;
+let picked = [], batch = null, wake = null, active = false, skipped = [];
+
+const size = n => { const u = ['B','KB','MB','GB','TB']; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i]; };
+const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const total = () => picked.reduce((s, f) => s + f.size, 0);
+const level = x => $('level').style.transform = `scaleY(${x})`;
+function show(id) { for (const s of ['choose','sending','finished']) $(s).hidden = s !== id; $('main').classList.toggle('done', id === 'finished'); }
+
+class Fatal extends Error {}
+
+/* One request. Rejects when nothing moves for 25 s, so a dropped Wi-Fi link is retried. */
+function call(method, path, body, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    let timer;
+    const alive = () => { clearTimeout(timer); timer = setTimeout(() => x.abort(), 25000); };
+    x.open(method, path);
+    x.setRequestHeader('X-Key', key);
+    x.upload.onprogress = e => { alive(); onProgress && onProgress(e.loaded); };
+    x.onload = () => {
+      clearTimeout(timer);
+      let r = {}; try { r = JSON.parse(x.responseText); } catch {}
+      if (x.status === 200) resolve(r);
+      else if (x.status === 409) resolve({ received: r.received });
+      else if (x.status >= 400) reject(new Fatal(r.error || 'The computer refused the transfer.'));
+      else reject(new Error('network'));
+    };
+    x.onerror = x.onabort = () => { clearTimeout(timer); reject(new Error('network')); };
+    alive();
+    x.send(body);
+  });
+}
+async function stubborn(method, path, body, onProgress) {
+  for (;;) {
+    try { const r = await call(method, path, body, onProgress); $('trouble').hidden = true; return r; }
+    catch (e) {
+      if (e instanceof Fatal) throw e;
+      $('trouble').textContent = 'Connection lost. Trying again; nothing already sent is lost.';
+      $('trouble').hidden = false;
+      await wait(2000);
+    }
+  }
+}
+
+async function stayAwake() {
+  try { await $('awake').play(); } catch {}
+  try { if (navigator.wakeLock && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => wake = null); } } catch {}
+}
+function letSleep() { $('awake').pause(); if (wake) wake.release(); }
+document.addEventListener('visibilitychange', () => { if (active && !document.hidden) stayAwake(); });
+addEventListener('beforeunload', e => { if (active) e.preventDefault(); });
+
+function refresh() {
+  const n = picked.length;
+  $('chosen').textContent = n ? `${plural(n, 'file')} chosen, ${size(total())}` : 'Choose as many as you like. You can add from both lists.';
+  $('send').hidden = $('clear').hidden = !n;
+  $('send').textContent = `Send ${plural(n, 'file')}`;
+}
+function add(e) {
+  const seen = new Set(picked.map(f => [f.name, f.size, f.lastModified].join('|')));
+  for (const f of e.target.files) if (!seen.has([f.name, f.size, f.lastModified].join('|'))) picked.push(f);
+  e.target.value = '';
+  $('chooseError').hidden = true;
+  refresh();
+}
+$('media').onchange = $('any').onchange = add;
+$('clear').onclick = () => { picked = []; refresh(); };
+$('again').onclick = () => { picked = []; level(0); $('level').style.background = ''; refresh(); show('choose'); };
+
+$('send').onclick = async () => {
+  active = true; skipped = [];
+  stayAwake();  // has to start from a tap
+  $('headline').textContent = 'Set your phone down';
+  $('percent').textContent = '0%'; $('amount').textContent = $('current').textContent = ''; $('trouble').hidden = true;
+  show('sending');
+  try {
+    const manifest = JSON.stringify({ files: picked.map(f => ({ name: f.name, size: f.size, modified: f.lastModified })) });
+    // Not retried: a lost reply would otherwise create the same transfer twice.
+    try { batch = await call('POST', '/api/start', manifest); }
+    catch (e) { throw e instanceof Fatal ? e : new Fatal('The computer cannot be reached. Check that both are on the same Wi-Fi.'); }
+    await sendAll();
+    await finish();
+  } catch (e) {
+    $('chooseError').textContent = e instanceof Fatal ? e.message : 'Something went wrong: ' + e.message;
+    $('chooseError').hidden = false;
+    level(0); refresh(); show('choose');
+  } finally { active = false; letSleep(); }
+};
+
+async function sendAll() {
+  let before = 0;
+  let all = total();
+  const samples = [];
+  const progress = sent => {
+    const now = Date.now(), x = all ? Math.min(1, sent / all) : 1;
+    samples.push([now, sent]);
+    while (samples.length > 2 && now - samples[0][0] > 10000) samples.shift();
+    const secs = (now - samples[0][0]) / 1000, speed = secs > 1.5 ? (sent - samples[0][1]) / secs : 0;
+    let left = '';
+    if (speed > 0) { const s = (all - sent) / speed; left = s < 60 ? ', under a minute left' : `, about ${s < 3600 ? plural(Math.round(s / 60), 'minute') : (s / 3600).toFixed(1) + ' hours'} left`; }
+    level(x);
+    $('percent').textContent = Math.floor(x * 100) + '%';
+    $('amount').textContent = `${size(sent)} of ${size(all)}${left}`;
+  };
+  for (let i = 0; i < picked.length; i++) {
+    const f = picked[i], at = `b=${encodeURIComponent(batch.id)}&i=${i}`;
+    $('current').textContent = `File ${i + 1} of ${picked.length}: ${f.name}`;
+    let offset = 0, unreadable = 0;
+    while (offset < f.size) {
+      let data;
+      try { data = await f.slice(offset, offset + CHUNK).arrayBuffer(); if (!data.byteLength) throw new Error('empty'); unreadable = 0; }
+      catch {
+        // The phone itself cannot read this file, for example a cloud photo that was not downloaded.
+        if (++unreadable < 4) { await wait(1000); continue; }
+        await stubborn('POST', `/api/skip?${at}`);
+        skipped.push(f.name); all -= f.size; break;
+      }
+      const start = offset;
+      const r = await stubborn('PUT', `/api/chunk?${at}&o=${start}`, data, loaded => progress(before + start + Math.min(loaded, data.byteLength)));
+      offset = r.received;
+      progress(before + offset);
+    }
+    if (offset >= f.size) before += f.size;
+  }
+}
+
+async function finish() {
+  $('headline').textContent = 'Everything has arrived';
+  $('current').textContent = 'The computer is making the zip. You can take your phone now.';
+  $('percent').textContent = '100%';
+  let s;
+  do { s = await stubborn('GET', `/api/batch?b=${encodeURIComponent(batch.id)}`); if (s.state !== 'done') await wait(700); } while (s.state !== 'done');
+  $('doneTitle').textContent = s.done ? 'All done. Pick up your phone.' : 'Nothing was sent';
+  $('doneText').textContent = s.zipName ? `${plural(s.done, 'file')} saved on your computer in one zip (${size(s.zipSize)}).` : s.message;
+  const notes = s.zipName && s.message ? [s.message] : [];
+  if (skipped.length) notes.push(`Your phone could not read ${plural(skipped.length, 'file')}: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ' and more' : ''}. If they are stored in the cloud, download them to the phone first.`);
+  $('doneNote').textContent = notes.join(' ');
+  level(1); $('level').style.background = 'var(--lime)';
+  show('finished');
+  if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+}
+refresh();
+</script>
+</body>
+</html>
