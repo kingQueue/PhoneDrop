@@ -80,6 +80,9 @@
     <h2 style="margin-top:32px">Transfers</h2>
     <p id="none" class="soft">Nothing yet. Transfers appear here as soon as you tap Send on the phone.</p>
     <div id="list"></div>
+    <h2 style="margin-top:32px">Mark up a picture</h2>
+    <p class="soft">Draw on a photo and add numbered notes, then give it to Claude or Codex. Handy for corrections to a 3D print.</p>
+    <button id="markup" class="quiet">Open the markup page</button>
   </section>
 </main>
 <dialog id="picker" aria-labelledby="pickerTitle">
@@ -121,6 +124,8 @@ function el(tag, text, cls) { const e = document.createElement(tag); if (text) e
 
 const openPath = (which = '') => api('/pc/open' + which, 'POST').catch(e => alert(e.message));
 
+const openMarkup = (which = '') => window.open('/markup' + which + '#' + key, '_blank');
+
 function card(b) {
   const box = el('div', '', 'item'), row = el('div', '', 'row');
   const title = el('strong');
@@ -140,6 +145,11 @@ function card(b) {
       box.append(el('p', `${plural(b.done, 'file')} zipped` + (saved > b.size * .01 ? `, ${size(saved)} smaller than the originals.` : '. These file types are already compressed, so the size is about the same.') + missing, 'soft'));
     } else if (missing) box.append(el('p', missing.trim(), 'soft'));
     if (b.message) box.append(el('p', b.message));
+    if (b.pictures) {
+      const mark = el('button', 'Mark up ' + plural(b.pictures, 'picture'), 'quiet');
+      mark.onclick = () => openMarkup('?b=' + encodeURIComponent(b.id));
+      box.append(mark);
+    }
     return box;
   }
   const zipping = b.state === 'zipping', x = zipping ? b.zipped : (b.size ? b.received / b.size : 1);
@@ -221,6 +231,7 @@ $('use').onclick = async () => {
     $('picker').close();
   } catch (e) { pickerError(e); }
 };
+$('markup').onclick = () => openMarkup();
 $('address').onchange = e => drawCode(e.target.value);
 $('open').onclick = $('folder').onclick = () => openPath();
 tick();

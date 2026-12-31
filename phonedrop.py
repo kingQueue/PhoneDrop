@@ -26,6 +26,8 @@ HERE = Path(__file__).resolve().parent
 MAX_CHUNK = 8 * 1024 * 1024
 MAX_JSON = 8 * 1024 * 1024
 MAX_FILES = 20000
+MAX_PICTURE = 150 * 1024 * 1024
+PICTURES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif"}
 CODE_HOURS = 24  # a restart within this time keeps the same QR code
 SPARE = 200 * 1024 * 1024  # disk space that is always left free
 COPY = 1024 * 1024
@@ -410,6 +412,25 @@ class Batch:
         finally:
             self.state = "done"
 
+    def pictures(self):
+        if self.state != "done":
+            return []
+        return [{"i": i, "name": f["path"].name} for i, f in enumerate(self.files)
+                if f["state"] == "done" and f["path"].suffix.lower() in PICTURES and f["size"] <= MAX_PICTURE]
+
+    def picture(self, index):
+        """The bytes of a received picture, read from the zip or from the unzipped files."""
+        if index not in [p["i"] for p in self.pictures()]:
+            raise Refused(404, "That picture is not available.")
+        path = self.files[index]["path"]
+        try:
+            if not self.zip_name:
+                return path.read_bytes()
+            with zipfile.ZipFile(self.root / self.zip_name) as z:
+                return z.read(path.name)
+        except (OSError, KeyError, zipfile.BadZipFile):
+            raise Refused(410, "The zip with this picture was moved, renamed or deleted.")
+
     def status(self):
         with self.lock:
             size = self.size
@@ -419,7 +440,7 @@ class Batch:
                     "size": size,
                     "received": sum(f["received"] for f in self.files if f["state"] != "skipped"),
                     "zipped": min(1, self.zipped / size) if size else 1,
-                    "zipName": self.zip_name, "zipSize": self.zip_size, "message": self.message,
+                    "zipName": self.zip_name, "zipSize": self.zip_size, "message": self.message, "pictures": len(self.pictures()),
                     "quiet": self.state == "receiving" and time.time() - self.last_seen > 15}
 
 
@@ -520,6 +541,7 @@ class App:
         self.phone_key = phone_key or secrets.token_urlsafe(9)
         self.pc_key = secrets.token_urlsafe(18)
         self.batches = {}
+        self.marked = []  # pictures saved from the markup page
         self.started = {}  # the phone's own id for a transfer, so a repeated request is harmless
         self.lock = threading.Lock()
         self.port = 0
@@ -569,6 +591,21 @@ class App:
             self.folder = path
         return self.settings.save(folder=str(path)) if self.settings else False
 
+    def save_marked(self, name, data):
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise Refused(400, "That is not a PNG picture.")
+        folder = self.folder / "Marked up"
+        with self.lock:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                taken = {p.name.lower() for p in folder.iterdir()}
+                path = folder / safe_name(f"{Path(safe_name(name, set())).stem} marked.png", taken)
+                path.write_bytes(data)
+            except OSError as e:
+                raise Refused(507, f"The picture could not be saved: {e.strerror}")
+            self.marked.append(path.resolve())
+            return {"path": str(self.marked[-1]), "m": len(self.marked) - 1}
+
     def batch(self, batch_id):
         try:
             return self.batches[batch_id]
@@ -612,6 +649,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._file("phone.html", "text/html; charset=utf-8")
         if method == "GET" and path == "/pc":
             return self._file("pc.html", "text/html; charset=utf-8")
+        if method == "GET" and path == "/markup":
+            return self._file("markup.html", "text/html; charset=utf-8")
         if method == "GET" and path == "/keepawake.mp4":
             return self._file("keepawake.mp4", "video/mp4")
 
@@ -650,6 +689,11 @@ class Handler(BaseHTTPRequestHandler):
                 if "b" in self.query:
                     batch = app.batch(self.query["b"])
                     path = batch.root.resolve() / (batch.zip_name or batch.name)
+                if "m" in self.query:
+                    index = self._number("m")
+                    if not 0 <= index < len(app.marked):
+                        raise Refused(404, "That picture is not available.")
+                    path = app.marked[index]
                 if not path.exists():
                     raise Refused(410, "It is no longer there. It may have been moved, renamed or deleted.")
                 try:
@@ -657,6 +701,13 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError as e:
                     raise Refused(500, f"The file manager could not be opened: {e}")
                 return self._json({})
+            if (method, path) == ("GET", "/pc/pictures"):
+                return self._json(app.batch(self.query.get("b", "")).pictures())
+            if (method, path) == ("GET", "/pc/picture"):
+                data = app.batch(self.query.get("b", "")).picture(self._number("i"))
+                return self._send(200, "application/octet-stream", data)
+            if (method, path) == ("POST", "/pc/marked"):
+                return self._json(app.save_marked(self.query.get("name", "picture"), self._body(MAX_PICTURE)))
             if (method, path) == ("POST", "/pc/folders"):
                 asked = self._read_json().get("path")
                 return self._json(list_folders(full_path(asked) if asked else app.folder.resolve()))

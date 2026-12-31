@@ -36,7 +36,7 @@ jobs:
       - name: Package
         run: >
           python -m PyInstaller --onefile --name PhoneDrop
-          --add-data "phone.html:." --add-data "pc.html:." --add-data "keepawake.mp4:." phonedrop.py
+          --add-data "phone.html:." --add-data "pc.html:." --add-data "markup.html:." --add-data "keepawake.mp4:." phonedrop.py
       - name: Test the packaged app
         run: python smoke_test.py "dist/PhoneDrop${{ runner.os == 'Windows' && '.exe' || '' }}"
       - name: Collect

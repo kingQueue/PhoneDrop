@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mark up a picture | PhoneDrop</title>
+<style>
+  :root { --ink:#10231c; --fill:#1f6f50; --lime:#c9f26b; --page:#e9eee6; --card:#fbfcf9; --soft:#51675b; --line:#cbd6cb; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html, body { height:100%; margin:0; }
+  body { display:grid; grid-template:auto minmax(0,1fr) / minmax(0,1fr) 360px; background:var(--page); color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  button { font:inherit; font-weight:600; min-height:38px; padding:6px 13px; border-radius:9px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  button.main { background:var(--ink); border-color:var(--ink); color:#fff; }
+  button[aria-pressed=true] { background:var(--ink); border-color:var(--ink); color:#fff; }
+  :focus-visible { outline:3px solid var(--fill); outline-offset:2px; }
+  header { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  .group { display:flex; gap:5px; align-items:center; }
+  .swatch { width:32px; min-height:32px; padding:0; border-radius:50%; border:3px solid var(--card); background:var(--c); }
+  .swatch[aria-checked=true] { box-shadow:0 0 0 3px var(--ink); }
+  #left { display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--ink); }
+  #stage { flex:1; min-height:0; overflow:auto; display:flex; padding:18px; }
+  #stage.over { box-shadow:inset 0 0 0 5px var(--lime); }
+  #canvas { margin:auto; flex:none; cursor:crosshair; touch-action:none; background:#fff; }
+  #empty { margin:auto; max-width:420px; text-align:center; color:#eef5ea; }
+  #empty h1 { font-size:27px; line-height:1.15; letter-spacing:-.01em; margin:0 0 8px; text-wrap:balance; }
+  #empty p { margin:0 0 18px; color:#a9c4b4; }
+  #empty button { background:var(--lime); border-color:var(--lime); }
+  #strip { display:flex; gap:8px; overflow-x:auto; padding:10px 16px; background:#0b1914; }
+  #strip button { flex:none; width:92px; height:70px; padding:0; overflow:hidden; border:3px solid transparent; background:#1b382d; color:#eef5ea; font-size:11px; font-weight:500; overflow-wrap:anywhere; }
+  #strip button[aria-pressed=true] { border-color:var(--lime); }
+  #strip img { width:100%; height:100%; object-fit:cover; display:block; }
+  aside { display:flex; flex-direction:column; min-height:0; border-left:1px solid var(--line); }
+  #notes { flex:1; overflow:auto; padding:16px; }
+  h2 { font-size:17px; margin:0 0 6px; }
+  .soft { color:var(--soft); } p { margin:0 0 10px; }
+  .note { display:grid; grid-template-columns:30px minmax(0,1fr) auto; gap:8px; align-items:start; margin-bottom:10px; }
+  .num { width:30px; height:30px; border-radius:50%; background:var(--c); color:var(--t); display:grid; place-items:center; font-weight:750; }
+  textarea { font:inherit; width:100%; min-height:58px; padding:7px 9px; border-radius:9px; border:1px solid var(--line); background:var(--card); color:var(--ink); resize:vertical; field-sizing:content; }
+  .note button { min-height:30px; padding:2px 9px; }
+  label { display:block; font-weight:600; margin:18px 0 4px; }
+  #out { padding:14px 16px; border-top:1px solid var(--line); background:var(--card); }
+  #out button { padding:6px 10px; }
+  /* Fixed height, so a long message never moves the buttons under the pointer. */
+  #status { margin:10px 0 0; height:88px; overflow:auto; overflow-wrap:anywhere; }
+  #out #status button { min-height:0; padding:0; border:0; background:none; color:var(--fill); text-decoration:underline; }
+  #status.bad { color:#9b2412; }
+  @media (max-width:820px) { body { height:auto; grid-template:auto 60vh auto / minmax(0,1fr); } aside { border-left:0; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="group" id="tools" role="group" aria-label="Drawing tool">
+    <button data-tool="pen" aria-pressed="true">Draw</button>
+    <button data-tool="arrow" aria-pressed="false">Arrow</button>
+    <button data-tool="box" aria-pressed="false">Box</button>
+    <button data-tool="circle" aria-pressed="false">Circle</button>
+    <button data-tool="point" aria-pressed="false">Point</button>
+  </div>
+  <div class="group" id="colors" role="radiogroup" aria-label="Colour"></div>
+  <div class="group">
+    <button id="undo" disabled>Undo</button>
+    <button id="redo" disabled>Redo</button>
+  </div>
+  <div class="group">
+    <button id="out1" aria-label="Zoom out">&minus;</button>
+    <button id="fit">Fit</button>
+    <button id="in1" aria-label="Zoom in">+</button>
+  </div>
+  <button id="open" style="margin-left:auto">Open a picture</button>
+  <input type="file" id="file" accept="image/*" hidden>
+</header>
+<div id="left">
+  <div id="stage">
+    <div id="empty">
+      <h1 id="emptyTitle">Open a picture to mark up</h1>
+      <p id="emptyText">Drop it here, paste it, or choose it from this computer.</p>
+      <button id="open2">Choose a picture</button>
+    </div>
+    <canvas id="canvas" hidden></canvas>
+  </div>
+  <div id="strip" aria-label="Pictures in this transfer" hidden></div>
+</div>
+<aside>
+  <div id="notes">
+    <h2>Notes</h2>
+    <p class="soft" id="hint">Draw on the picture. Each mark gets a number and a note here.</p>
+    <div id="list"></div>
+    <label for="overall">Anything else about the whole part?</label>
+    <textarea id="overall" placeholder="For example: printed in PETG, 0.2 mm layers. Hole spacing is right."></textarea>
+  </div>
+  <div id="out">
+    <div class="group">
+      <button class="main" id="copy" disabled>Copy picture</button>
+      <button id="copyNotes" disabled>Copy notes</button>
+      <button id="save" disabled>Save picture</button>
+    </div>
+    <p id="status" class="soft" role="status">Paste both into Claude or Codex. For a terminal tool, save first: the notes then say where the picture is.</p>
+  </div>
+</aside>
+<script>
+const $ = id => document.getElementById(id);
+if (location.hash.length > 1) { sessionStorage.setItem('pcKey', location.hash.slice(1)); history.replaceState(null, '', location.pathname + location.search); }
+const key = sessionStorage.getItem('pcKey') || '';
+const batch = new URLSearchParams(location.search).get('b');
+const MAX = 2400;  // longest side of the marked picture; AI tools shrink larger ones anyway
+const COLORS = [['Red', '#e5261f', '#fff'], ['Yellow', '#ffd60a', '#10231c'], ['Blue', '#0a6cff', '#fff'], ['Green', '#1fc75b', '#10231c'], ['White', '#ffffff', '#10231c']];
+const TOOLS = { pen: 'drawn line', arrow: 'arrow', box: 'box', circle: 'circle', point: 'point' };
+const canvas = $('canvas'), ctx = canvas.getContext('2d');
+const docs = new Map();  // marks stay with their picture while switching between pictures
+let doc = null, tool = 'pen', color = 0, zoom = 1, drawing = null, loading = 0;
+
+function el(tag, text, cls) { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; }
+function say(text, bad) { $('status').textContent = text; $('status').className = bad ? 'bad' : 'soft'; }
+async function api(path, method = 'GET', body) {
+  let r;
+  try { r = await fetch(path, { method, body, headers: { 'X-Key': key } }); } catch { throw new Error('PhoneDrop has stopped. Start it again.'); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Something went wrong.');
+  return r;
+}
+
+/* ---------- pictures ---------- */
+function decode(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob), img = new Image();
+    img.onload = () => resolve({ img, url });
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('undecodable')); };
+    img.src = url;
+  });
+}
+async function show(id, name, getBlob) {
+  const mine = ++loading;
+  try {
+    let d = docs.get(id);
+    if (!d) {
+      const blob = await getBlob();
+      let pic;
+      try { pic = await decode(blob); }
+      catch { throw new Error(/\.hei[cf]$/i.test(name) ? 'This browser cannot open iPhone HEIC photos. On the iPhone, set Settings, Camera, Formats to Most Compatible and take the photo again.' : 'This file could not be opened as a picture.'); }
+      const { img, url } = pic, scale = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+      const base = document.createElement('canvas');
+      base.width = Math.max(1, Math.round(img.naturalWidth * scale)); base.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const c = base.getContext('2d'); c.imageSmoothingQuality = 'high'; c.drawImage(img, 0, 0, base.width, base.height);
+      URL.revokeObjectURL(url);
+      d = { id, name, base, marks: [], undone: [], overall: '', dirty: false, saved: null };
+      docs.set(id, d);
+    }
+    if (mine !== loading) return;
+    doc = d; drawing = null;
+    $('empty').hidden = true; canvas.hidden = false;
+    canvas.width = d.base.width; canvas.height = d.base.height;
+    $('overall').value = d.overall;
+    for (const b of ['copy', 'copyNotes', 'save']) $(b).disabled = false;
+    for (const b of $('strip').children) b.setAttribute('aria-pressed', b.dataset.id === id);
+    document.title = name + ' | PhoneDrop';
+    fit(); listNotes(); redraw();
+    say('Paste both into Claude or Codex. For a terminal tool, save first: the notes then say where the picture is.');
+  } catch (e) { if (mine === loading) say(e.message, true); }
+}
+let fileCount = 0;
+function openFile(f) {
+  if (!f) return;
+  show('file' + ++fileCount, f.name || 'Pasted picture.png', async () => f);
+}
+$('open').onclick = $('open2').onclick = () => $('file').click();
+$('file').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
+addEventListener('dragover', e => { e.preventDefault(); $('stage').classList.add('over'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) $('stage').classList.remove('over'); });
+addEventListener('drop', e => { e.preventDefault(); $('stage').classList.remove('over'); openFile(e.dataTransfer.files[0]); });
+addEventListener('paste', e => { const f = [...e.clipboardData.files].find(f => f.type.startsWith('image/')); if (f) { e.preventDefault(); openFile(f); } });
+
+async function loadTransfer() {
+  if (!batch) return;
+  const at = i => `/pc/picture?b=${encodeURIComponent(batch)}&i=${i}`;
+  try {
+    const pics = await (await api('/pc/pictures?b=' + encodeURIComponent(batch))).json();
+    if (!pics.length) return;
+    const fetchPic = i => async () => (await api(at(i))).blob();
+    const seen = new IntersectionObserver(entries => {
+      for (const x of entries) if (x.isIntersecting) { seen.unobserve(x.target); queue = queue.then(() => thumb(x.target)); }
+    }, { root: $('strip') });
+    let queue = Promise.resolve();
+    async function thumb(b) {  // one at a time, kept small, so many large photos do not fill the memory
+      try {
+        const { img, url } = await decode(await fetchPic(b.dataset.i)()), c = document.createElement('canvas');
+        const s = 180 / Math.min(img.naturalWidth, img.naturalHeight);
+        c.width = img.naturalWidth * s; c.height = img.naturalHeight * s;
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+        const small = new Image(); small.src = c.toDataURL('image/jpeg', .7); small.alt = b.title; b.replaceChildren(small);
+      } catch {}
+    }
+    for (const p of pics) {
+      const b = el('button', p.name); b.title = p.name; b.dataset.i = p.i; b.dataset.id = 'pic' + p.i; b.setAttribute('aria-pressed', 'false');
+      b.onclick = () => show('pic' + p.i, p.name, fetchPic(p.i));
+      $('strip').append(b); seen.observe(b);
+    }
+    $('strip').hidden = pics.length < 2;
+    await show('pic' + pics[0].i, pics[0].name, fetchPic(pics[0].i));
+  } catch (e) { say(e.message, true); }
+}
+
+/* ---------- drawing ---------- */
+const unit = () => Math.max(doc.base.width, doc.base.height) / 1000;
+function shape(c, m, u) {
+  const p = m.points, a = p[0], b = p[p.length - 1];
+  c.beginPath();
+  if (m.tool === 'pen') { c.moveTo(a.x, a.y); for (const q of p) c.lineTo(q.x, q.y); }
+  if (m.tool === 'box') c.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+  if (m.tool === 'circle') c.ellipse((a.x + b.x) / 2, (a.y + b.y) / 2, Math.abs(b.x - a.x) / 2, Math.abs(b.y - a.y) / 2, 0, 0, Math.PI * 2);
+  if (m.tool === 'arrow') {
+    const t = Math.atan2(b.y - a.y, b.x - a.x), h = Math.min(26 * u, Math.hypot(b.x - a.x, b.y - a.y) * .5);
+    c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+    for (const s of [-.5, .5]) { c.moveTo(b.x, b.y); c.lineTo(b.x - h * Math.cos(t + s), b.y - h * Math.sin(t + s)); }
+  }
+  c.stroke();
+}
+function badgeAt(m, r) {
+  const p = m.points, a = p[0], b = p[p.length - 1];
+  let x = a.x, y = a.y;
+  if (m.tool === 'box') { x = Math.min(a.x, b.x); y = Math.min(a.y, b.y); }
+  if (m.tool === 'circle') { const k = Math.SQRT1_2; x = (a.x + b.x) / 2 - Math.abs(b.x - a.x) / 2 * k; y = (a.y + b.y) / 2 - Math.abs(b.y - a.y) / 2 * k; }
+  return { x: Math.min(Math.max(x, r), doc.base.width - r), y: Math.min(Math.max(y, r), doc.base.height - r) };
+}
+function badge(c, x, y, r, n, m) {
+  const [, fill, text] = COLORS[m.color];
+  c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fillStyle = fill; c.fill();
+  c.lineWidth = r * .14; c.strokeStyle = text; c.stroke();
+  c.fillStyle = text; c.font = `700 ${r * 1.15}px system-ui, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(n, x, y + r * .06);
+}
+function paint(c, marks) {
+  const u = unit(), r = 17 * u;
+  c.drawImage(doc.base, 0, 0);
+  c.lineCap = c.lineJoin = 'round';
+  for (const m of marks) {
+    if (m.tool === 'point') continue;
+    // A thin contrasting edge keeps marks visible on filament of the same colour.
+    c.lineWidth = 8 * u; c.strokeStyle = COLORS[m.color][2] === '#fff' ? 'rgb(255 255 255 / .85)' : 'rgb(16 35 28 / .8)'; shape(c, m, u);
+    c.lineWidth = 5 * u; c.strokeStyle = COLORS[m.color][1]; shape(c, m, u);
+  }
+  marks.forEach((m, i) => { const p = badgeAt(m, r); badge(c, p.x, p.y, r, i + 1, m); });
+}
+function redraw() { if (doc) paint(ctx, drawing ? [...doc.marks, drawing] : doc.marks); }
+
+function where(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * canvas.width, y: Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1) * canvas.height };
+}
+canvas.onpointerdown = e => {
+  if (e.button || !doc) return;
+  e.preventDefault(); canvas.setPointerCapture(e.pointerId);
+  drawing = { tool, color, points: [where(e)], note: '' }; redraw();
+};
+canvas.onpointermove = e => {
+  if (!drawing) return;
+  if (drawing.tool === 'pen') for (const x of (e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e])) drawing.points.push(where(x));
+  else drawing.points[drawing.tool === 'point' ? 0 : 1] = where(e);
+  redraw();
+};
+canvas.onpointerup = () => {
+  if (!drawing) return;
+  const m = drawing, xs = m.points.map(p => p.x), ys = m.points.map(p => p.y);
+  drawing = null;
+  // A click without dragging becomes a numbered point.
+  if (Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) < 8 * unit()) { m.tool = 'point'; m.points = [m.points[0]]; }
+  doc.marks.push(m); doc.undone = []; changed(); listNotes(doc.marks.length - 1);
+};
+canvas.onpointercancel = () => { drawing = null; redraw(); };
+
+function changed() { doc.dirty = true; doc.saved = null; redraw(); }
+function listNotes(focus) {
+  $('hint').hidden = doc.marks.length > 0;
+  $('undo').disabled = !doc.marks.length; $('redo').disabled = !doc.undone.length;
+  $('list').replaceChildren(...doc.marks.map((m, i) => {
+    const row = el('div', '', 'note'), n = el('span', String(i + 1), 'num'), t = el('textarea'), x = el('button', 'Delete');
+    n.style.setProperty('--c', COLORS[m.color][1]); n.style.setProperty('--t', COLORS[m.color][2]);
+    t.value = m.note; t.placeholder = 'What should change here?'; t.setAttribute('aria-label', 'Note ' + (i + 1));
+    t.oninput = () => { m.note = t.value; doc.dirty = true; doc.saved = null; };
+    x.setAttribute('aria-label', 'Delete mark ' + (i + 1));
+    x.onclick = () => { doc.marks.splice(doc.marks.indexOf(m), 1); doc.undone = [m]; changed(); listNotes(); };
+    row.append(n, t, x); return row;
+  }));
+  if (focus !== undefined) { const t = $('list').children[focus].querySelector('textarea'); t.focus({ preventScroll: true }); t.scrollIntoView({ block: 'nearest' }); }
+}
+$('overall').oninput = () => { if (doc) { doc.overall = $('overall').value; doc.dirty = true; doc.saved = null; } };
+$('undo').onclick = () => { if (doc?.marks.length) { doc.undone.push(doc.marks.pop()); changed(); listNotes(); } };
+$('redo').onclick = () => { if (doc?.undone.length) { doc.marks.push(doc.undone.pop()); changed(); listNotes(); } };
+addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.target.matches('textarea, input')) return;
+  if (e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? 'redo' : 'undo').click(); }
+  if (e.key.toLowerCase() === 'y') { e.preventDefault(); $('redo').click(); }
+});
+$('tools').onclick = e => { const t = e.target.dataset.tool; if (!t) return; tool = t; for (const b of $('tools').children) b.setAttribute('aria-pressed', b.dataset.tool === t); };
+COLORS.forEach(([name, c], i) => {
+  const b = el('button', '', 'swatch'); b.style.setProperty('--c', c); b.title = name; b.setAttribute('aria-label', name); b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', i === 0);
+  b.onclick = () => { color = i; [...$('colors').children].forEach((x, j) => x.setAttribute('aria-checked', i === j)); };
+  $('colors').append(b);
+});
+
+function setZoom(z) {
+  const s = $('stage'), cx = (s.scrollLeft + s.clientWidth / 2) / s.scrollWidth, cy = (s.scrollTop + s.clientHeight / 2) / s.scrollHeight;
+  zoom = Math.min(Math.max(z, .05), 6);
+  canvas.style.width = canvas.width * zoom + 'px'; canvas.style.height = canvas.height * zoom + 'px';
+  s.scrollLeft = cx * s.scrollWidth - s.clientWidth / 2; s.scrollTop = cy * s.scrollHeight - s.clientHeight / 2;
+}
+let fitted = true;
+function fit() { const s = $('stage'); fitted = true; setZoom(Math.min((s.clientWidth - 36) / canvas.width, (s.clientHeight - 36) / canvas.height)); }
+$('fit').onclick = () => doc && fit();
+$('in1').onclick = () => { if (doc) { fitted = false; setZoom(zoom * 1.3); } };
+$('out1').onclick = () => { if (doc) { fitted = false; setZoom(zoom / 1.3); } };
+$('stage').addEventListener('wheel', e => { if (doc && (e.ctrlKey || e.metaKey)) { e.preventDefault(); fitted = false; setZoom(zoom * Math.exp(-e.deltaY / 400)); } }, { passive: false });
+addEventListener('resize', () => { if (doc && fitted) fit(); });
+
+/* ---------- handing it over ---------- */
+function place(m) {
+  const xs = m.points.map(p => p.x / canvas.width * 100), ys = m.points.map(p => p.y / canvas.height * 100), r = Math.round;
+  const [l, t, R, b] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  if (m.tool === 'point') return `point at ${r(l)}% from left, ${r(t)}% from top`;
+  if (m.tool === 'arrow') return `arrow pointing at ${r(xs[1])}% from left, ${r(ys[1])}% from top`;
+  return `${TOOLS[m.tool]} spanning ${r(l)}-${r(R)}% from left, ${r(t)}-${r(b)}% from top`;
+}
+function notesText() {
+  const lines = ['This photo shows a 3D-printed part. Please change the 3D model to make these corrections.'];
+  if (doc.saved) lines.push('', 'Picture: ' + doc.saved.path);
+  if (doc.marks.length) lines.push('', 'Each number matches a mark on the picture:', ...doc.marks.map((m, i) => `${i + 1}. ${m.note.trim() || '(no note)'} [${place(m)}]`));
+  if (doc.overall.trim()) lines.push('', 'About the whole part: ' + doc.overall.trim());
+  return lines.join('\n');
+}
+function wrap(c, text, width) {
+  const out = [];
+  for (const para of text.split('\n')) {
+    let line = '';
+    for (let word of para.split(/\s+/)) {
+      while (c.measureText(word).width > width) {  // a word longer than the line
+        let n = word.length; while (n > 1 && c.measureText(word.slice(0, n)).width > width) n--;
+        if (line) { out.push(line); line = ''; }
+        out.push(word.slice(0, n)); word = word.slice(n);
+      }
+      const next = line ? line + ' ' + word : word;
+      if (c.measureText(next).width > width) { out.push(line); line = word; } else line = next;
+    }
+    out.push(line);
+  }
+  return out;
+}
+/* The picture with its marks, and the notes written underneath. */
+function render() {
+  const w = Math.max(doc.base.width, 700), s = Math.max(20, w / 52), pad = s * 1.3, lh = s * 1.4, r = s * .85;
+  const out = document.createElement('canvas'), c = out.getContext('2d'), font = `${s}px system-ui, sans-serif`;
+  c.font = font;
+  const rows = doc.marks.map((m, i) => ({ m, n: i + 1, lines: wrap(c, m.note.trim() || '(no note)', w - pad * 2 - r * 3) }));
+  if (doc.overall.trim()) rows.push({ lines: wrap(c, 'Whole part: ' + doc.overall.trim(), w - pad * 2) });
+  const h = rows.reduce((sum, x) => sum + x.lines.length * lh + s * .6, 0);
+  out.width = w; out.height = doc.base.height + (rows.length ? h + pad * 2 - s * .6 : 0);
+  c.fillStyle = '#fff'; c.fillRect(0, 0, out.width, out.height);
+  const x0 = (w - doc.base.width) / 2;
+  c.save(); c.translate(x0, 0); paint(c, doc.marks); c.restore();
+  let y = doc.base.height + pad;
+  for (const row of rows) {
+    if (row.m) badge(c, pad + r, y + lh / 2, r, row.n, row.m);
+    c.font = font; c.fillStyle = '#10231c'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    row.lines.forEach((l, i) => c.fillText(l, pad + (row.m ? r * 3 : 0), y + lh * (i + .5)));
+    y += row.lines.length * lh + s * .6;
+  }
+  return new Promise((ok, no) => out.toBlob(b => b ? ok(b) : no(new Error('The picture could not be made.')), 'image/png'));
+}
+$('copy').onclick = async () => {
+  const d = doc;
+  say('Copying the picture...');
+  try {
+    if (!navigator.clipboard || !window.ClipboardItem) throw new Error();
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': render() })]);
+    d.dirty = false; say('Picture copied, with the notes underneath. Paste it into Claude or Codex.');
+  } catch { say('This browser did not allow copying the picture. Use Save picture and attach that file.', true); }
+};
+$('copyNotes').onclick = async () => {
+  try { await navigator.clipboard.writeText(notesText()); say(doc.saved ? 'Notes copied, including where the picture is saved.' : 'Notes copied. Paste them next to the picture.'); }
+  catch { say('This browser did not allow copying. The notes are also written under the saved picture.', true); }
+};
+$('save').onclick = async () => {
+  const d = doc;
+  $('save').disabled = true;
+  try {
+    d.saved = await (await api('/pc/marked?name=' + encodeURIComponent(d.name), 'POST', await render())).json();
+    d.dirty = false;
+    const link = el('button', d.saved.path); link.title = 'Show in folder';
+    link.onclick = () => api('/pc/open?m=' + d.saved.m, 'POST').catch(e => say(e.message, true));
+    say(''); $('status').append('Saved as ', link);
+  } catch (e) { say(e.message, true); }
+  $('save').disabled = false;
+};
+addEventListener('beforeunload', e => { if ([...docs.values()].some(d => d.dirty)) e.preventDefault(); });
+loadTransfer();
+</script>
+</body>
+</html>

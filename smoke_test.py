@@ -29,6 +29,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
 
         assert b"Send files to your computer" in call("GET", "/")
         assert b"Open folder" in call("GET", "/pc")
+        assert b"Copy picture" in call("GET", "/markup")
         assert len(call("GET", "/keepawake.mp4")) > 1000
         key = json.loads(call("GET", "/pc/qr?host=10.0.0.2", pc_key))["url"].split("k=")[1]
         data = os.urandom(3_000_000)

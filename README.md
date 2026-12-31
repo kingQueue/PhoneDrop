@@ -40,6 +40,21 @@ the Files app, choose "Share with Linux", and start PhoneDrop again.
 Needs Python 3.8 or newer and nothing else. On Windows, double-click
 `Start PhoneDrop (Windows).bat`. On a Mac or Chromebook, run `sh start-mac-or-chromebook.sh`.
 
+## Mark up a picture
+
+After photos arrive, choose "Mark up pictures" on the computer's page, or open the markup page and
+drop in any picture. Draw on it, and write a note for each numbered mark. This is meant for things
+like corrections to a 3D print.
+
+- **Claude or ChatGPT in the browser or app:** Copy picture, paste it into the chat, then Copy notes
+  and paste those too. The notes are also written under the picture.
+- **Claude Code or Codex in a terminal:** Save picture, then Copy notes. The copied text includes where
+  the picture is saved, so the tool can open it.
+
+Nothing is uploaded by PhoneDrop itself. Marked pictures are saved in a "Marked up" folder, and the
+original photo is never changed. If an iPhone photo (HEIC) will not open, set Settings > Camera >
+Formats to Most Compatible on the iPhone, or use Safari on a Mac.
+
 ## Good to know
 
 - Keep the PhoneDrop page open on the phone. It keeps the screen on, but pressing the power button

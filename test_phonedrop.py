@@ -234,6 +234,29 @@ class Transfers(unittest.TestCase):
         for path in ("/pc/folders", "/pc/new-folder", "/pc/folder"):
             self.assertEqual(self.phone.call("POST", path, "{}")[0], 403)
 
+    def test_pictures_can_be_marked_up(self):
+        photo = os.urandom(50_000)
+        s = self.phone.send([("notes.txt", b"abc"), ("part.JPG", photo)])
+        b = s["id"]
+        self.assertEqual(s["pictures"], 1)
+        self.assertEqual(self.pc.call("GET", f"/pc/pictures?b={b}")[1], [{"i": 1, "name": "part.JPG"}])
+        self.assertEqual(self.pc.call("GET", f"/pc/picture?b={b}&i=1"), (200, photo))
+        self.assertEqual(self.pc.call("GET", f"/pc/picture?b={b}&i=0")[0], 404)
+        self.assertEqual(self.phone.call("GET", f"/pc/picture?b={b}&i=1")[0], 403)
+
+        png = b"\x89PNG\r\n\x1a\n" + b"x" * 100
+        paths = [Path(self.pc.call("POST", "/pc/marked?name=..%2Fpart.JPG", png)[1]["path"]) for _ in range(2)]
+        self.assertEqual([p.name for p in paths], ["part marked.png", "part marked (2).png"])
+        self.assertEqual({p.parent for p in paths}, {(self.root / "Marked up").resolve()})
+        self.assertEqual(paths[0].read_bytes(), png)
+        self.assertEqual(self.pc.call("POST", "/pc/marked?name=a", b"<html>")[0], 400)
+        with mock.patch.object(phonedrop, "show_in_file_manager") as show:
+            self.assertEqual(self.pc.call("POST", "/pc/open?m=1")[0], 200)
+            self.assertEqual(self.pc.call("POST", "/pc/open?m=9")[0], 404)
+        show.assert_called_once_with(paths[1])
+        (self.root / s["zipName"]).unlink()
+        self.assertEqual(self.pc.call("GET", f"/pc/picture?b={b}&i=1")[0], 410)
+
     def test_video_ranges(self):
         status, data = self.phone.call("GET", "/keepawake.mp4", headers={"Range": "bytes=0-1"})
         self.assertEqual((status, len(data)), (206, 2))
